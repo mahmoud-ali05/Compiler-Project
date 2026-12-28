@@ -1,191 +1,113 @@
-%code requires{
-enum TYPE {TYPE_STRING, TYPE_NUMBER};
-
-struct value{
-enum TYPE type;
-union {
-double nval;
-char* sval;
-}actualValue;
-};
-
-}
-
-%code {
+%{
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-extern int yylineno;
-int yylex(void);
-void yyerror(const char* c);
+extern int  yylex(void);
+extern FILE *yyin;
+extern int  curr_lineno;      /* maintained by the scanner */
 
+int error_count = 0;          /* syntax errors + lexical errors */
 
-struct symbol{
-char* name;
-struct value val;
-};
+void yyerror(const char *msg)
+{
+    (void)msg;
+    printf("#%d syntax error\n", curr_lineno);
+    error_count++;
+}
+%}
 
-static struct symbol symbolTable[256];
-static int symbol_count =0;
+%union {
+    char *str;
+}
 
-static struct symbol* find(char* s){
-    for(int i =0; i< symbol_count; i++){
-        if (strcmp(symbolTable[i].name,s) == 0){
-            return &symbolTable[i];
+/* Tokens that carry text */
+%token <str> IDENT STRING INT FLOAT
+
+/* Keywords in use */
+%token VAR PRINT IF THEN ELSE FI TRUE FALSE
+
+/* Keywords from Assignment 1 that are NOT used yet.
+   The grammar never mentions them, so they cause a syntax error. */
+%token DEF RETURN WHILE LOOP POOL NOT
+
+/* Punctuation and operators */
+%token LPAREN RPAREN LCURL RCURL COMMA SEMICOLON ASSIGN
+%token ERROR   /* lexical error: printed by the scanner, never given to the parser */
+%token PLUS MINUS MULTIPLY DIVIDE MOD
+%token LT LE GT GE EQ NE
+
+/* Free the text of a token if the parser throws it away during recovery */
+%destructor { free($$); } <str>
+
+/* Lowest precedence first, highest last */
+%nonassoc LT LE GT GE EQ NE
+%left PLUS MINUS
+%left MULTIPLY DIVIDE MOD
+
+%%
+
+program
+    : statements
+    ;
+
+statements
+    : /* empty */
+    | statements statement
+    ;
+
+statement
+    : VAR IDENT SEMICOLON
+        { printf("VAR %s\n", $2); free($2); }
+    | VAR IDENT ASSIGN expr SEMICOLON
+        { printf("VAR %s\n", $2); free($2); }
+    | IDENT ASSIGN expr SEMICOLON
+        { printf("ASSIGN %s\n", $1); free($1); }
+    | PRINT LPAREN expr RPAREN SEMICOLON
+        { printf("PRINT\n"); }
+    | IF expr THEN statements FI
+        { printf("IF\n"); }
+    | IF expr THEN statements ELSE statements FI
+        { printf("IF\n"); }
+    | LCURL statements RCURL
+        { printf("BLOCK\n"); }
+    | error SEMICOLON
+        { yyerrok; }
+    ;
+
+expr
+    : INT                { free($1); }
+    | FLOAT              { free($1); }
+    | STRING                 { free($1); }
+    | TRUE
+    | FALSE
+    | IDENT                  { free($1); }
+    | LPAREN expr RPAREN
+    | expr PLUS  expr
+    | expr MINUS expr
+    | expr MULTIPLY expr
+    | expr DIVIDE   expr
+    | expr MOD   expr
+    | expr LT expr
+    | expr LE expr
+    | expr GT expr
+    | expr GE expr
+    | expr EQ expr
+    | expr NE expr
+    ;
+
+%%
+
+int main(int argc, char **argv)
+{
+    if (argc > 1) {
+        yyin = fopen(argv[1], "r");
+        if (!yyin) {
+            fprintf(stderr, "cannot open %s\n", argv[1]);
+            return 1;
         }
     }
-    return NULL;
-}
-
-static void assign(char* name, struct value val){
-struct symbol* sym = find(name);
-if(sym == NULL){
-sym = &symbolTable[symbol_count++];
-sym->name = strdup(name);
-}else {
-if(sym->val.type == TYPE_STRING){
-    free(sym->val.actualValue.sval);
-}
-
-}
-sym->val = val;
-}
-
-static struct value str(char* s){
-struct value current;
-current.type = TYPE_STRING;
-current.actualValue.sval = strdup(s);
-free(s);
-return current;
-}
-
-static struct value num(double d){
-struct value current;
-current.type = TYPE_NUMBER;
-current.actualValue.nval = d;
-return current;
-}
-
-
-static int bothNumbers(struct value a, struct value b){
-if(a.type == TYPE_NUMBER && b.type==TYPE_NUMBER){
-    return 1;
-}
-return 0;
-}
-
-
-}
-
-%union{
-double dval;
-char* sval;
-struct value val;
-}
-
-
-
-%token PRINT LPAREN RPAREN LCURL RCURL ASSIGNMENT
-%token <sval> IDENTIFIER LITERAL
-%token <dval> NUMBER 
-%token SEMICOLON
-%type <val> expr
-%left PLUS MINUS
-%left MULTIPLY DIVIDE
-%nonassoc GREATERTHAN GREATERTHANOREQUAL SMALLERTHAN SMALLERTHANOREQUAL EQUALITY NOTEQUAL
-
-%%
-program:
-
-|statement program
-;
-statement:
-PRINT LPAREN expr RPAREN SEMICOLON {
-if($3.type == TYPE_NUMBER)
-	printf("%g\n", $3.actualValue.nval);
-else if ($3.type == TYPE_STRING)
-	printf("%s\n", $3.actualValue.sval);
-}
-|IDENTIFIER ASSIGNMENT expr SEMICOLON { 
-char* idName = $1;
-assign(idName, $3);
-}
-|error SEMICOLON {}
-;
-expr:
-NUMBER { 
-struct value result = num($1);
-$$ = result;
-}
-|LITERAL {
-struct value result = str($1);
-$$ = result;
-}
-|IDENTIFIER {
-struct symbol* sym = find($1);
-if(sym == NULL){
-yyerror("USAGE OF UNDEFINED VARIABLE");
-YYERROR;
-}
-else {
-$$ = sym->val;
-}
-}
-|expr PLUS expr {
-
-if(bothNumbers($1, $3) == 1){
-$$ = num($1.actualValue.nval + $3.actualValue.nval);
-}else if ($1.type == TYPE_STRING && $3.type == TYPE_STRING){
-char s[strlen($1.actualValue.sval) +strlen($3.actualValue.sval) + 1];
-strcpy(s,$1.actualValue.sval);
-strcat(s,$3.actualValue.sval);
-s[strlen($1.actualValue.sval) +strlen($3.actualValue.sval)] = '\0';
-$$ = str(s);
-}
-else {
-yyerror("OPERANDS CAN'T BE USED WITH OPERATION");
-YYERROR;
-}
-
-}
-|expr MINUS expr {
-if(bothNumbers($1, $3) == 1){
-$$ = num($1.actualValue.nval - $3.actualValue.nval);
-}
-else {
-yyerror("OPERANDS CAN'T BE USED WITH OPERATION");
-YYERROR;
-}
-}
-|expr DIVIDE expr {
-if(bothNumbers($1, $3) == 1){
-if ($3.actualValue.nval ==0){
-yyerror("CANNOT DIVIDE BY ZERO");
-YYERROR;
-}
-$$ = num($1.actualValue.nval /$3.actualValue.nval);
-}
-else {
-yyerror("OPERANDS CAN'T BE USED WITH OPERATION");
-YYERROR;
-}
-}
-|expr MULTIPLY expr {
-if(bothNumbers($1, $3) == 1){
-$$ = num($1.actualValue.nval * $3.actualValue.nval);
-}
-else {
-yyerror("OPERANDS CAN'T BE USED WITH OPERATION");
-YYERROR;
-}
-}
-%%
-
-void yyerror(const char* c){
-fprintf(stderr, "Error in line %d, error: %s\n",yylineno, c);
-}
-
-int main(){
-return yyparse();
+    yyparse();
+    printf("errors: %d\n", error_count);
+    return 0;
 }
